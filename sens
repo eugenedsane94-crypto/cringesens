@@ -1,0 +1,942 @@
+--[[ 
+  ONE LocalScript: Global GUI + ESP (Players/NPC/Items) + Color Palettes + Tracers + Box + Name/Dist/HP
+  Put in: StarterPlayer > StarterPlayerScripts
+
+  Fair default: VisibleOnly option uses raycast. You can still enable highlighting without through-walls.
+]]
+
+-- SERVICES
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local CollectionService = game:GetService("CollectionService")
+
+local LP = Players.LocalPlayer
+local Camera = workspace.CurrentCamera
+
+-- =========================
+-- CONFIG
+-- =========================
+local cfg = {
+	MenuVisible = true,
+
+	-- ESP toggles
+	ESPEnabled = false,
+	ESPPlayers = true,
+	ESPNPCs = false,
+	ESPItems = false,
+
+	TeamCheck = true,         -- affects enemy/ally color logic
+	VisibleOnly = true,       -- if true: hide targets behind walls
+	MaxDistance = 1500,       -- studs
+
+	-- Name
+	ShowName = true,
+	ShowDistance = true,
+	ShowHealth = true,
+	NameSize = 16,            -- text size
+
+	-- Visuals
+	UseHighlight = true,
+	HighlightFillTransparency = 0.75,
+	HighlightOutlineTransparency = 0.0,
+
+	UseTracer = true,
+	TracerThickness = 2,
+
+	UseBox = true,            -- 3D box (BoxHandleAdornment) AlwaysOnTop
+
+	-- Colors
+	AllyVisible = Color3.fromRGB(0, 255, 120),
+	AllyHidden  = Color3.fromRGB(0, 120, 70),
+
+	EnemyVisible = Color3.fromRGB(255, 70, 70),
+	EnemyHidden  = Color3.fromRGB(140, 50, 50),
+
+	ItemColor = Color3.fromRGB(190, 120, 255),
+
+	-- Items tag (optional)
+	ItemTag = "ESPItem",
+}
+
+-- =========================
+-- HELPERS
+-- =========================
+local function clamp(n, a, b) return math.clamp(n, a, b) end
+
+local function getChar(plr) return plr and plr.Character or nil end
+local function getHumanoid(char) return char and char:FindFirstChildOfClass("Humanoid") or nil end
+local function getRoot(char) return char and (char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("Head")) or nil end
+local function isAlive(char)
+	local hum = getHumanoid(char)
+	return hum and hum.Health > 0
+end
+
+local function sameTeam(a, b)
+	if not a or not b then return false end
+	if not a.Team or not b.Team then return false end
+	return a.Team == b.Team
+end
+
+local function getTeamKind(plr)
+	-- returns "ally" or "enemy" (best-effort)
+	if not cfg.TeamCheck then return "enemy" end
+	if not LP.Team or not plr.Team then return "enemy" end
+	return sameTeam(LP, plr) and "ally" or "enemy"
+end
+
+local function rayVisible(worldPos, targetModel)
+	local origin = Camera.CFrame.Position
+	local dir = (worldPos - origin)
+
+	local rp = RaycastParams.new()
+	rp.FilterType = Enum.RaycastFilterType.Blacklist
+	rp.FilterDescendantsInstances = { LP.Character }
+
+	local res = workspace:Raycast(origin, dir, rp)
+	if not res then return true end
+	return res.Instance and res.Instance:IsDescendantOf(targetModel)
+end
+
+local function distFromCamera(worldPos)
+	return (worldPos - Camera.CFrame.Position).Magnitude
+end
+
+local function inRange(worldPos)
+	return distFromCamera(worldPos) <= cfg.MaxDistance
+end
+
+local function pickColor(kind, visible)
+	if kind == "ally" then
+		return visible and cfg.AllyVisible or cfg.AllyHidden
+	else
+		return visible and cfg.EnemyVisible or cfg.EnemyHidden
+	end
+end
+
+-- =========================
+-- GUI BASE
+-- =========================
+local gui = Instance.new("ScreenGui")
+gui.Name = "GlobalAbilityMenu"
+gui.ResetOnSpawn = false
+gui.Parent = LP:WaitForChild("PlayerGui")
+
+local root = Instance.new("Frame")
+root.Size = UDim2.fromScale(0.68, 0.68)
+root.Position = UDim2.fromScale(0.16, 0.16)
+root.BackgroundColor3 = Color3.fromRGB(14, 18, 25)
+root.BorderSizePixel = 0
+root.Visible = cfg.MenuVisible
+root.Active = true
+root.Draggable = true
+root.Parent = gui
+Instance.new("UICorner", root).CornerRadius = UDim.new(0, 14)
+
+local stroke = Instance.new("UIStroke", root)
+stroke.Color = Color3.fromRGB(160, 90, 255)
+stroke.Thickness = 1
+
+local sidebar = Instance.new("Frame")
+sidebar.Size = UDim2.new(0.26, 0, 1, 0)
+sidebar.BackgroundColor3 = Color3.fromRGB(10, 14, 20)
+sidebar.BorderSizePixel = 0
+sidebar.Parent = root
+Instance.new("UICorner", sidebar).CornerRadius = UDim.new(0, 14)
+
+local sbTitle = Instance.new("TextLabel")
+sbTitle.Size = UDim2.new(1, 0, 0, 52)
+sbTitle.BackgroundTransparency = 1
+sbTitle.Text = "GLOBAL"
+sbTitle.Font = Enum.Font.GothamBlack
+sbTitle.TextScaled = true
+sbTitle.TextColor3 = Color3.fromRGB(230, 240, 255)
+sbTitle.Parent = sidebar
+
+local topBar = Instance.new("Frame")
+topBar.Size = UDim2.new(0.74, 0, 0, 52)
+topBar.Position = UDim2.new(0.26, 0, 0, 0)
+topBar.BackgroundTransparency = 1
+topBar.Parent = root
+
+local hint = Instance.new("TextLabel")
+hint.Size = UDim2.new(1, 0, 1, 0)
+hint.BackgroundTransparency = 1
+hint.TextXAlignment = Enum.TextXAlignment.Left
+hint.Text = "RightShift — show/hide menu"
+hint.Font = Enum.Font.Gotham
+hint.TextScaled = true
+hint.TextColor3 = Color3.fromRGB(160, 170, 190)
+hint.Parent = topBar
+
+local content = Instance.new("Frame")
+content.Position = UDim2.new(0.29, 0, 0.10, 0)
+content.Size = UDim2.new(0.68, 0, 0.87, 0)
+content.BackgroundTransparency = 1
+content.Parent = root
+
+local pageTitle = Instance.new("TextLabel")
+pageTitle.Size = UDim2.new(1, 0, 0, 34)
+pageTitle.BackgroundTransparency = 1
+pageTitle.TextXAlignment = Enum.TextXAlignment.Left
+pageTitle.Font = Enum.Font.GothamBold
+pageTitle.TextScaled = true
+pageTitle.TextColor3 = Color3.fromRGB(230, 240, 255)
+pageTitle.Text = "Global"
+pageTitle.Parent = content
+
+local function makeTab(text, y)
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.new(0.88, 0, 0, 40)
+	b.Position = UDim2.new(0.06, 0, 0, y)
+	b.BackgroundColor3 = Color3.fromRGB(20, 28, 38)
+	b.BorderSizePixel = 0
+	b.Text = text
+	b.Font = Enum.Font.GothamSemibold
+	b.TextScaled = true
+	b.TextColor3 = Color3.fromRGB(230, 240, 255)
+	b.Parent = sidebar
+	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 10)
+	return b
+end
+
+local tabGlobal = makeTab("Global", 70)
+local tabESP = makeTab("ESP", 115)
+local tabColors = makeTab("Colors", 160)
+
+local function row(y, labelText)
+	local r = Instance.new("Frame")
+	r.Size = UDim2.new(1, 0, 0, 44)
+	r.Position = UDim2.new(0, 0, 0, y)
+	r.BackgroundColor3 = Color3.fromRGB(18, 24, 34)
+	r.BorderSizePixel = 0
+	r.Parent = content
+	Instance.new("UICorner", r).CornerRadius = UDim.new(0, 10)
+
+	local lbl = Instance.new("TextLabel")
+	lbl.BackgroundTransparency = 1
+	lbl.Size = UDim2.new(0.62, 0, 1, 0)
+	lbl.Position = UDim2.new(0.04, 0, 0, 0)
+	lbl.TextXAlignment = Enum.TextXAlignment.Left
+	lbl.Font = Enum.Font.Gotham
+	lbl.TextScaled = true
+	lbl.TextColor3 = Color3.fromRGB(230, 240, 255)
+	lbl.Text = labelText
+	lbl.Parent = r
+
+	return r
+end
+
+local function toggle(r, initial)
+	local t = Instance.new("TextButton")
+	t.Size = UDim2.new(0.22, 0, 0.62, 0)
+	t.Position = UDim2.new(0.74, 0, 0.19, 0)
+	t.BackgroundColor3 = initial and Color3.fromRGB(160, 90, 255) or Color3.fromRGB(70,80,95)
+	t.BorderSizePixel = 0
+	t.Text = initial and "ON" or "OFF"
+	t.Font = Enum.Font.GothamBold
+	t.TextScaled = true
+	t.TextColor3 = Color3.fromRGB(8, 12, 18)
+	t.Parent = r
+	Instance.new("UICorner", t).CornerRadius = UDim.new(0, 12)
+	return t
+end
+
+local function stepper(r, initial, minV, maxV, step, fmt)
+	local value = Instance.new("TextLabel")
+	value.BackgroundTransparency = 1
+	value.Size = UDim2.new(0.18, 0, 1, 0)
+	value.Position = UDim2.new(0.58, 0, 0, 0)
+	value.Font = Enum.Font.GothamBold
+	value.TextScaled = true
+	value.TextColor3 = Color3.fromRGB(230, 240, 255)
+	value.Text = fmt and string.format(fmt, initial) or tostring(initial)
+	value.Parent = r
+
+	local minus = Instance.new("TextButton")
+	minus.Size = UDim2.new(0.09, 0, 0.62, 0)
+	minus.Position = UDim2.new(0.74, 0, 0.19, 0)
+	minus.BackgroundColor3 = Color3.fromRGB(70, 80, 95)
+	minus.BorderSizePixel = 0
+	minus.Text = "-"
+	minus.Font = Enum.Font.GothamBlack
+	minus.TextScaled = true
+	minus.TextColor3 = Color3.fromRGB(230, 240, 255)
+	minus.Parent = r
+	Instance.new("UICorner", minus).CornerRadius = UDim.new(0, 12)
+
+	local plus = Instance.new("TextButton")
+	plus.Size = UDim2.new(0.09, 0, 0.62, 0)
+	plus.Position = UDim2.new(0.87, 0, 0.19, 0)
+	plus.BackgroundColor3 = Color3.fromRGB(70, 80, 95)
+	plus.BorderSizePixel = 0
+	plus.Text = "+"
+	plus.Font = Enum.Font.GothamBlack
+	plus.TextScaled = true
+	plus.TextColor3 = Color3.fromRGB(230, 240, 255)
+	plus.Parent = r
+	Instance.new("UICorner", plus).CornerRadius = UDim.new(0, 12)
+
+	local current = initial
+	local function set(n)
+		current = clamp(n, minV, maxV)
+		value.Text = fmt and string.format(fmt, current) or tostring(current)
+	end
+
+	return {
+		get = function() return current end,
+		set = set,
+		minus = minus,
+		plus = plus,
+		step = step
+	}
+end
+
+-- Palette (click squares) - stable & no "cycling bugs"
+local function paletteRow(r, getColor, setColor)
+	local holder = Instance.new("Frame")
+	holder.BackgroundTransparency = 1
+	holder.Size = UDim2.new(0.30, 0, 0.62, 0)
+	holder.Position = UDim2.new(0.68, 0, 0.19, 0)
+	holder.Parent = r
+
+	local palette = {
+		Color3.fromRGB(255, 70, 70),
+		Color3.fromRGB(255, 200, 0),
+		Color3.fromRGB(0, 255, 120),
+		Color3.fromRGB(0, 180, 255),
+		Color3.fromRGB(160, 90, 255),
+		Color3.fromRGB(255, 255, 255),
+		Color3.fromRGB(140, 50, 50),
+		Color3.fromRGB(0, 120, 70),
+	}
+
+	local currentOutline = Instance.new("UIStroke")
+	currentOutline.Thickness = 2
+	currentOutline.Color = Color3.fromRGB(230, 240, 255)
+
+	for i, c in ipairs(palette) do
+		local b = Instance.new("TextButton")
+		b.Text = ""
+		b.Size = UDim2.new(0, 18, 0, 18)
+		b.Position = UDim2.new(0, (i-1)*20, 0, 2)
+		b.BackgroundColor3 = c
+		b.BorderSizePixel = 0
+		b.Parent = holder
+		Instance.new("UICorner", b).CornerRadius = UDim.new(0, 4)
+
+		local st = Instance.new("UIStroke")
+		st.Thickness = 0
+		st.Color = Color3.fromRGB(230, 240, 255)
+		st.Parent = b
+
+		local function refreshSelection()
+			local sel = (getColor() == c)
+			st.Thickness = sel and 2 or 0
+		end
+		refreshSelection()
+
+		b.MouseButton1Click:Connect(function()
+			setColor(c)
+			-- refresh all buttons in the holder
+			for _, child in ipairs(holder:GetChildren()) do
+				if child:IsA("TextButton") then
+					local s = child:FindFirstChildOfClass("UIStroke")
+					if s then
+						s.Thickness = (child.BackgroundColor3 == getColor()) and 2 or 0
+					end
+				end
+			end
+		end)
+	end
+end
+
+-- Page rebuild
+local activeRows = {}
+local function clearPage()
+	for _, inst in ipairs(activeRows) do
+		if inst and inst.Parent then inst:Destroy() end
+	end
+	activeRows = {}
+end
+
+local function setToggleVisual(btn, on)
+	btn.Text = on and "ON" or "OFF"
+	btn.BackgroundColor3 = on and Color3.fromRGB(160, 90, 255) or Color3.fromRGB(70,80,95)
+end
+
+local currentTab = "Global"
+
+local function buildGlobal()
+	clearPage()
+	pageTitle.Text = "Global"
+
+	local r1 = row(50, "Enable ESP")
+	local t1 = toggle(r1, cfg.ESPEnabled)
+	table.insert(activeRows, r1)
+
+	local r2 = row(100, "Team Check")
+	local t2 = toggle(r2, cfg.TeamCheck)
+	table.insert(activeRows, r2)
+
+	local r3 = row(150, "Visible Only")
+	local t3 = toggle(r3, cfg.VisibleOnly)
+	table.insert(activeRows, r3)
+
+	local r4 = row(200, "Max Distance (studs)")
+	local s4 = stepper(r4, cfg.MaxDistance, 100, 5000, 50, "%d")
+	table.insert(activeRows, r4)
+
+	t1.MouseButton1Click:Connect(function()
+		cfg.ESPEnabled = not cfg.ESPEnabled
+		setToggleVisual(t1, cfg.ESPEnabled)
+	end)
+
+	t2.MouseButton1Click:Connect(function()
+		cfg.TeamCheck = not cfg.TeamCheck
+		setToggleVisual(t2, cfg.TeamCheck)
+	end)
+
+	t3.MouseButton1Click:Connect(function()
+		cfg.VisibleOnly = not cfg.VisibleOnly
+		setToggleVisual(t3, cfg.VisibleOnly)
+	end)
+
+	s4.minus.MouseButton1Click:Connect(function()
+		cfg.MaxDistance = clamp(cfg.MaxDistance - s4.step, 100, 5000)
+		s4.set(cfg.MaxDistance)
+	end)
+
+	s4.plus.MouseButton1Click:Connect(function()
+		cfg.MaxDistance = clamp(cfg.MaxDistance + s4.step, 100, 5000)
+		s4.set(cfg.MaxDistance)
+	end)
+end
+
+local function buildESP()
+	clearPage()
+	pageTitle.Text = "ESP"
+
+	local y = 50
+
+	local rP = row(y, "ESP - Players")
+	local tP = toggle(rP, cfg.ESPPlayers)
+	table.insert(activeRows, rP)
+	y += 50
+
+	local rN = row(y, "ESP - NPCs")
+	local tN = toggle(rN, cfg.ESPNPCs)
+	table.insert(activeRows, rN)
+	y += 50
+
+	local rI = row(y, "ESP - Items")
+	local tI = toggle(rI, cfg.ESPItems)
+	table.insert(activeRows, rI)
+	y += 50
+
+	local rName = row(y, "Show Name")
+	local tName = toggle(rName, cfg.ShowName)
+	table.insert(activeRows, rName)
+	y += 50
+
+	local rDist = row(y, "Show Distance")
+	local tDist = toggle(rDist, cfg.ShowDistance)
+	table.insert(activeRows, rDist)
+	y += 50
+
+	local rHP = row(y, "Show Health")
+	local tHP = toggle(rHP, cfg.ShowHealth)
+	table.insert(activeRows, rHP)
+	y += 50
+
+	local rSize = row(y, "Name Size")
+	local sSize = stepper(rSize, cfg.NameSize, 12, 28, 1, "%d")
+	table.insert(activeRows, rSize)
+	y += 50
+
+	local rTracer = row(y, "Tracer Line")
+	local tTracer = toggle(rTracer, cfg.UseTracer)
+	table.insert(activeRows, rTracer)
+	y += 50
+
+	local rThick = row(y, "Line Thickness")
+	local sThick = stepper(rThick, cfg.TracerThickness, 1, 6, 1, "%d")
+	table.insert(activeRows, rThick)
+	y += 50
+
+	local rBox = row(y, "3D Box")
+	local tBox = toggle(rBox, cfg.UseBox)
+	table.insert(activeRows, rBox)
+
+	-- hooks
+	tP.MouseButton1Click:Connect(function() cfg.ESPPlayers = not cfg.ESPPlayers; setToggleVisual(tP, cfg.ESPPlayers) end)
+	tN.MouseButton1Click:Connect(function() cfg.ESPNPCs = not cfg.ESPNPCs; setToggleVisual(tN, cfg.ESPNPCs) end)
+	tI.MouseButton1Click:Connect(function() cfg.ESPItems = not cfg.ESPItems; setToggleVisual(tI, cfg.ESPItems) end)
+
+	tName.MouseButton1Click:Connect(function() cfg.ShowName = not cfg.ShowName; setToggleVisual(tName, cfg.ShowName) end)
+	tDist.MouseButton1Click:Connect(function() cfg.ShowDistance = not cfg.ShowDistance; setToggleVisual(tDist, cfg.ShowDistance) end)
+	tHP.MouseButton1Click:Connect(function() cfg.ShowHealth = not cfg.ShowHealth; setToggleVisual(tHP, cfg.ShowHealth) end)
+
+	sSize.minus.MouseButton1Click:Connect(function()
+		cfg.NameSize = clamp(cfg.NameSize - sSize.step, 12, 28)
+		sSize.set(cfg.NameSize)
+	end)
+	sSize.plus.MouseButton1Click:Connect(function()
+		cfg.NameSize = clamp(cfg.NameSize + sSize.step, 12, 28)
+		sSize.set(cfg.NameSize)
+	end)
+
+	tTracer.MouseButton1Click:Connect(function() cfg.UseTracer = not cfg.UseTracer; setToggleVisual(tTracer, cfg.UseTracer) end)
+	sThick.minus.MouseButton1Click:Connect(function()
+		cfg.TracerThickness = clamp(cfg.TracerThickness - sThick.step, 1, 6)
+		sThick.set(cfg.TracerThickness)
+	end)
+	sThick.plus.MouseButton1Click:Connect(function()
+		cfg.TracerThickness = clamp(cfg.TracerThickness + sThick.step, 1, 6)
+		sThick.set(cfg.TracerThickness)
+	end)
+
+	tBox.MouseButton1Click:Connect(function() cfg.UseBox = not cfg.UseBox; setToggleVisual(tBox, cfg.UseBox) end)
+end
+
+local function buildColors()
+	clearPage()
+	pageTitle.Text = "Colors"
+
+	local y = 50
+
+	local rAV = row(y, "Ally Visible")
+	paletteRow(rAV, function() return cfg.AllyVisible end, function(c) cfg.AllyVisible = c end)
+	table.insert(activeRows, rAV)
+	y += 50
+
+	local rAH = row(y, "Ally Hidden")
+	paletteRow(rAH, function() return cfg.AllyHidden end, function(c) cfg.AllyHidden = c end)
+	table.insert(activeRows, rAH)
+	y += 50
+
+	local rEV = row(y, "Enemy Visible")
+	paletteRow(rEV, function() return cfg.EnemyVisible end, function(c) cfg.EnemyVisible = c end)
+	table.insert(activeRows, rEV)
+	y += 50
+
+	local rEH = row(y, "Enemy Hidden")
+	paletteRow(rEH, function() return cfg.EnemyHidden end, function(c) cfg.EnemyHidden = c end)
+	table.insert(activeRows, rEH)
+	y += 50
+
+	local rIT = row(y, "Item Color")
+	paletteRow(rIT, function() return cfg.ItemColor end, function(c) cfg.ItemColor = c end)
+	table.insert(activeRows, rIT)
+end
+
+local function setTab(name)
+	currentTab = name
+	if name == "Global" then buildGlobal()
+	elseif name == "ESP" then buildESP()
+	else buildColors() end
+end
+
+tabGlobal.MouseButton1Click:Connect(function() setTab("Global") end)
+tabESP.MouseButton1Click:Connect(function() setTab("ESP") end)
+tabColors.MouseButton1Click:Connect(function() setTab("Colors") end)
+setTab("Global")
+
+-- RightShift toggle
+UIS.InputBegan:Connect(function(input, gp)
+	if gp then return end
+	if input.KeyCode == Enum.KeyCode.RightShift then
+		cfg.MenuVisible = not cfg.MenuVisible
+		root.Visible = cfg.MenuVisible
+	end
+end)
+
+-- =========================
+-- ESP SYSTEM (Players/NPCs/Items)
+-- =========================
+local espFolder = Instance.new("Folder")
+espFolder.Name = "_ESPObjects"
+espFolder.Parent = gui
+
+type EspEntry = {
+	model: Instance?,
+	highlight: Highlight?,
+	box: BoxHandleAdornment?,
+	billboard: BillboardGui?,
+	line: Frame?,
+	lineGui: ScreenGui?,
+	rootPart: BasePart?,
+	kind: string, -- "player"|"npc"|"item"
+	isPlayer: boolean,
+	player: Player?,
+}
+
+local espMap : {[Instance]: EspEntry} = {}
+
+local function makeHighlight(adornee: Instance)
+	local h = Instance.new("Highlight")
+	h.Adornee = adornee
+	h.Enabled = false
+	h.FillTransparency = cfg.HighlightFillTransparency
+	h.OutlineTransparency = cfg.HighlightOutlineTransparency
+	h.Parent = espFolder
+	return h
+end
+
+local function makeBox(adorneePart: BasePart)
+	local b = Instance.new("BoxHandleAdornment")
+	b.Adornee = adorneePart
+	b.AlwaysOnTop = true
+	b.ZIndex = 10
+	b.Transparency = 0.6
+	b.Size = Vector3.new(4, 6, 2) -- will be adjusted later
+	b.Parent = espFolder
+	b.Visible = false
+	return b
+end
+
+local function makeBillboard(adorneePart: BasePart)
+	local bb = Instance.new("BillboardGui")
+	bb.Adornee = adorneePart
+	bb.Size = UDim2.new(0, 220, 0, 60)
+	bb.StudsOffset = Vector3.new(0, 2.8, 0)
+	bb.AlwaysOnTop = true
+	bb.Enabled = false
+	bb.Parent = espFolder
+
+	local txt = Instance.new("TextLabel")
+	txt.Name = "Txt"
+	txt.BackgroundTransparency = 1
+	txt.Size = UDim2.new(1, 0, 1, 0)
+	txt.Font = Enum.Font.GothamBold
+	txt.TextSize = cfg.NameSize
+	txt.TextColor3 = Color3.new(1,1,1)
+	txt.TextStrokeTransparency = 0.35
+	txt.TextXAlignment = Enum.TextXAlignment.Center
+	txt.TextYAlignment = Enum.TextYAlignment.Center
+	txt.Text = ""
+	txt.Parent = bb
+
+	return bb
+end
+
+-- Simple tracer using a ScreenGui + Frame rotated each frame (stable, no Drawing API)
+local tracerGui = Instance.new("ScreenGui")
+tracerGui.Name = "_TracerGui"
+tracerGui.ResetOnSpawn = false
+tracerGui.Parent = LP:WaitForChild("PlayerGui")
+
+local function makeTracer()
+	local f = Instance.new("Frame")
+	f.AnchorPoint = Vector2.new(0, 0.5)
+	f.Size = UDim2.new(0, 100, 0, cfg.TracerThickness)
+	f.Position = UDim2.fromOffset(0, 0)
+	f.BackgroundColor3 = Color3.new(1,1,1)
+	f.BorderSizePixel = 0
+	f.Visible = false
+	f.Parent = tracerGui
+	return f
+end
+
+local function ensureEntry(key: Instance, kind: string, plr: Player?, adorneeModel: Instance, rootPart: BasePart)
+	local e = espMap[key]
+	if e and e.model and e.model.Parent then
+		return e
+	end
+
+	e = {
+		model = adorneeModel,
+		kind = kind,
+		isPlayer = (plr ~= nil),
+		player = plr,
+		rootPart = rootPart,
+
+		highlight = makeHighlight(adorneeModel),
+		box = makeBox(rootPart),
+		billboard = makeBillboard(rootPart),
+		line = makeTracer(),
+	}
+	espMap[key] = e
+	return e
+end
+
+local function cleanup()
+	for k, e in pairs(espMap) do
+		local alive = e.model and e.model.Parent
+		if not alive then
+			if e.highlight then e.highlight:Destroy() end
+			if e.box then e.box:Destroy() end
+			if e.billboard then e.billboard:Destroy() end
+			if e.line then e.line:Destroy() end
+			espMap[k] = nil
+		end
+	end
+end
+
+local function formatTag(plr: Player?, char: Model?, rootPart: BasePart)
+	local name = plr and plr.Name or (char and char.Name) or "Target"
+	local parts = {}
+
+	if cfg.ShowName then table.insert(parts, name) end
+
+	if cfg.ShowDistance then
+		local d = math.floor(distFromCamera(rootPart.Position))
+		table.insert(parts, tostring(d) .. " studs")
+	end
+
+	if cfg.ShowHealth then
+		local hum = char and getHumanoid(char)
+		if hum then
+			table.insert(parts, string.format("HP %d/%d", math.floor(hum.Health), math.floor(hum.MaxHealth)))
+		end
+	end
+
+	return table.concat(parts, "\n")
+end
+
+local function updateTracer(frame: Frame, color: Color3, targetWorldPos: Vector3)
+	if not cfg.UseTracer then
+		frame.Visible = false
+		return
+	end
+
+	local vp, onScreen = Camera:WorldToViewportPoint(targetWorldPos)
+	if not onScreen then
+		frame.Visible = false
+		return
+	end
+
+	local from = Vector2.new(Camera.ViewportSize.X/2, Camera.ViewportSize.Y) -- bottom center
+	local to = Vector2.new(vp.X, vp.Y)
+
+	local dx = to.X - from.X
+	local dy = to.Y - from.Y
+	local len = math.sqrt(dx*dx + dy*dy)
+	if len < 2 then
+		frame.Visible = false
+		return
+	end
+
+	frame.Visible = true
+	frame.BackgroundColor3 = color
+	frame.Size = UDim2.new(0, len, 0, cfg.TracerThickness)
+	frame.Position = UDim2.fromOffset(from.X, from.Y)
+
+	local angle = math.deg(math.atan2(dy, dx))
+	frame.Rotation = angle
+end
+
+local function updateBox(box: BoxHandleAdornment, color: Color3, char: Model?)
+	if not cfg.UseBox then
+		box.Visible = false
+		return
+	end
+	box.Visible = true
+	box.Color3 = color
+
+	-- try approximate size by HumanoidRootPart + Head height
+	if char then
+		local hrp = char:FindFirstChild("HumanoidRootPart")
+		local head = char:FindFirstChild("Head")
+		if hrp and hrp:IsA("BasePart") and head and head:IsA("BasePart") then
+			local height = math.max(5, (head.Position.Y - hrp.Position.Y) * 2.2)
+			box.Size = Vector3.new(4, height, 2)
+		end
+	end
+end
+
+local function updateHighlight(h: Highlight, color: Color3)
+	if not cfg.UseHighlight then
+		h.Enabled = false
+		return
+	end
+	h.Enabled = true
+	h.FillColor = color
+	h.OutlineColor = color
+	h.FillTransparency = cfg.HighlightFillTransparency
+	h.OutlineTransparency = cfg.HighlightOutlineTransparency
+end
+
+local function updateBillboard(bb: BillboardGui, color: Color3, text: string)
+	local txt = bb:FindFirstChild("Txt")
+	if txt and txt:IsA("TextLabel") then
+		txt.TextSize = cfg.NameSize
+		txt.TextColor3 = color
+		txt.Text = text
+	end
+	bb.Enabled = (cfg.ShowName or cfg.ShowDistance or cfg.ShowHealth)
+end
+
+-- =========================
+-- SCAN TARGETS (throttled)
+-- =========================
+local scanAcc = 0
+local function scanTargets()
+	-- Players
+	if cfg.ESPPlayers then
+		for _, plr in ipairs(Players:GetPlayers()) do
+			if plr ~= LP then
+				local char = getChar(plr)
+				if char and isAlive(char) then
+					local rp = getRoot(char)
+					if rp and rp:IsA("BasePart") then
+						ensureEntry(char, "player", plr, char, rp)
+					end
+				end
+			end
+		end
+	end
+
+	-- NPCs
+	if cfg.ESPNPCs then
+		for _, m in ipairs(workspace:GetDescendants()) do
+			if m:IsA("Model") and getHumanoid(m) and Players:GetPlayerFromCharacter(m) == nil then
+				local rp = getRoot(m)
+				if rp and rp:IsA("BasePart") and isAlive(m) then
+					ensureEntry(m, "npc", nil, m, rp)
+				end
+			end
+		end
+	end
+
+	-- Items: Tools in workspace + tagged parts/models
+	if cfg.ESPItems then
+		-- Tools dropped in world
+		for _, tool in ipairs(workspace:GetDescendants()) do
+			if tool:IsA("Tool") then
+				local handle = tool:FindFirstChild("Handle")
+				if handle and handle:IsA("BasePart") then
+					ensureEntry(tool, "item", nil, tool, handle)
+				end
+			end
+		end
+
+		-- Tagged things
+		for _, inst in ipairs(CollectionService:GetTagged(cfg.ItemTag)) do
+			if inst:IsA("Model") then
+				local rp = getRoot(inst)
+				if rp and rp:IsA("BasePart") then
+					ensureEntry(inst, "item", nil, inst, rp)
+				end
+			elseif inst:IsA("BasePart") then
+				ensureEntry(inst, "item", nil, inst, inst)
+			end
+		end
+	end
+end
+
+-- =========================
+-- UPDATE LOOP
+-- =========================
+RunService.RenderStepped:Connect(function(dt)
+	-- scan slow
+	scanAcc += dt
+	if scanAcc >= 0.25 then
+		scanAcc = 0
+		cleanup()
+		if cfg.ESPEnabled then
+			scanTargets()
+		end
+	end
+
+	-- update entries
+	for _, e in pairs(espMap) do
+		local enabled = cfg.ESPEnabled
+		if not enabled then
+			if e.highlight then e.highlight.Enabled = false end
+			if e.box then e.box.Visible = false end
+			if e.billboard then e.billboard.Enabled = false end
+			if e.line then e.line.Visible = false end
+			continue
+		end
+
+		-- filter by type toggles
+		if e.kind == "player" and not cfg.ESPPlayers then enabled = false end
+		if e.kind == "npc" and not cfg.ESPNPCs then enabled = false end
+		if e.kind == "item" and not cfg.ESPItems then enabled = false end
+
+		if not enabled then
+			if e.highlight then e.highlight.Enabled = false end
+			if e.box then e.box.Visible = false end
+			if e.billboard then e.billboard.Enabled = false end
+			if e.line then e.line.Visible = false end
+			continue
+		end
+
+		local rootPart = e.rootPart
+		if not rootPart or not rootPart.Parent then
+			if e.highlight then e.highlight.Enabled = false end
+			if e.box then e.box.Visible = false end
+			if e.billboard then e.billboard.Enabled = false end
+			if e.line then e.line.Visible = false end
+			continue
+		end
+
+		-- distance filter
+		if not inRange(rootPart.Position) then
+			if e.highlight then e.highlight.Enabled = false end
+			if e.box then e.box.Visible = false end
+			if e.billboard then e.billboard.Enabled = false end
+			if e.line then e.line.Visible = false end
+			continue
+		end
+
+		local visible = true
+		if cfg.VisibleOnly then
+			visible = rayVisible(rootPart.Position, (typeof(e.model) == "Instance" and e.model) or rootPart)
+			if not visible then
+				-- if strictly visible only: hide everything
+				if e.highlight then e.highlight.Enabled = false end
+				if e.box then e.box.Visible = false end
+				if e.billboard then e.billboard.Enabled = false end
+				if e.line then e.line.Visible = false end
+				continue
+			end
+		else
+			-- still compute visible to color as visible/hidden
+			visible = rayVisible(rootPart.Position, (typeof(e.model) == "Instance" and e.model) or rootPart)
+		end
+
+		-- pick color
+		local color : Color3
+		if e.kind == "item" then
+			color = cfg.ItemColor
+		else
+			local kind = "enemy"
+			if e.isPlayer and e.player then
+				kind = getTeamKind(e.player)
+			end
+			color = pickColor(kind, visible)
+		end
+
+		-- Highlight
+		if e.highlight then
+			updateHighlight(e.highlight, color)
+		end
+
+		-- Box (3D)
+		if e.box then
+			updateBox(e.box, color, (e.kind ~= "item" and e.model:IsA("Model")) and e.model or nil)
+		end
+
+		-- Name / Dist / HP tag
+		if e.billboard then
+			if e.kind == "item" then
+				local txt = (e.model and e.model.Name or "Item")
+				if cfg.ShowDistance then
+					txt = txt .. ("\n%d studs"):format(math.floor(distFromCamera(rootPart.Position)))
+				end
+				updateBillboard(e.billboard, color, txt)
+			else
+				local char = e.model:IsA("Model") and e.model or nil
+				local tag = formatTag(e.player, char, rootPart)
+				updateBillboard(e.billboard, color, tag)
+			end
+		end
+
+		-- Tracer
+		if e.line then
+			updateTracer(e.line, color, rootPart.Position)
+		end
+	end
+end)
